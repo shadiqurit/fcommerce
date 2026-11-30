@@ -806,7 +806,7 @@ Recalculate and validate all financial values on the server.
 Use a clean modular structure.
 
 ```text
-pico-fcommerce/
+fcommerce/
   backend/
     prisma/
       schema.prisma
