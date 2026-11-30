@@ -10,9 +10,15 @@ const nonNegativeMoney = z.union([z.number(), z.string()]).transform((val) => {
 
 const orderItemSchema = z.object({
   productId: z.union([z.string(), z.number()]).optional().nullable(),
+  variantId: z.union([z.string(), z.number()]).optional().nullable(),
   productName: z.string().trim().min(1, 'Product name is required').max(191).optional(),
   quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1'),
   unitPrice: nonNegativeMoney.optional(),
+  unitCost: nonNegativeMoney.optional(),
+});
+
+export const importOrdersCsvSchema = z.object({
+  csvText: z.string().min(10, 'CSV content is required'),
 });
 
 export const createOrderSchema = z.object({

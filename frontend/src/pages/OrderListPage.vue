@@ -2,7 +2,15 @@
   <div class="space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-4">
       <h1 class="text-xl font-bold text-slate-900">{{ t('orders.title') }}</h1>
-      <RouterLink to="/orders/new" class="btn-primary">{{ t('orders.createTitle') }}</RouterLink>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" class="btn-secondary text-xs" @click="exportCsv">
+          Export CSV
+        </button>
+        <button type="button" class="btn-secondary text-xs" @click="importOpen = true">
+          Import CSV
+        </button>
+        <RouterLink to="/orders/new" class="btn-primary">{{ t('orders.createTitle') }}</RouterLink>
+      </div>
     </div>
 
     <!-- Filters -->
@@ -125,6 +133,51 @@
       </template>
       <EmptyState v-else />
     </div>
+
+    <!-- Bulk Import CSV Modal -->
+    <div
+      v-if="importOpen"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+    >
+      <div class="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 shadow-xl">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-bold text-slate-900">Bulk Import Orders (CSV / Excel)</h3>
+          <button type="button" class="text-xs font-medium text-emerald-700 hover:underline" @click="downloadSampleCsv">
+            Download Sample CSV
+          </button>
+        </div>
+        <p class="mt-1 text-xs text-slate-500">
+          Required columns: <code>customer_name, customer_phone, product_name (or sku), quantity, unit_price</code>
+        </p>
+
+        <div class="mt-4 space-y-3">
+          <input type="file" accept=".csv,text/csv" class="input-field text-xs" @change="handleCsvFile" />
+          <textarea
+            v-model="csvText"
+            rows="6"
+            class="input-field font-mono text-xs"
+            placeholder="customer_name,customer_phone,product_name,quantity,unit_price,delivery_charge,advance_amount"
+          ></textarea>
+
+          <div v-if="importResult" class="rounded-lg bg-slate-50 p-3 text-xs">
+            <p class="font-semibold text-emerald-700">
+              Imported: {{ importResult.importedCount }} / {{ importResult.totalRows }}
+              <span v-if="importResult.failedCount" class="ml-2 text-rose-700">Failed: {{ importResult.failedCount }}</span>
+            </p>
+            <ul v-if="importResult.errors?.length" class="mt-1 space-y-0.5 text-rose-700">
+              <li v-for="e in importResult.errors.slice(0, 5)" :key="e.row">Row {{ e.row }}: {{ e.message }}</li>
+            </ul>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" class="btn-secondary" @click="importOpen = false">{{ t('common.close') }}</button>
+            <button type="button" class="btn-primary" :disabled="importing || !csvText.trim()" @click="submitImportCsv">
+              {{ importing ? t('common.saving') : 'Import Orders' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -156,6 +209,73 @@ const filters = reactive({
 const orders = ref([]);
 const meta = ref(null);
 const loading = ref(true);
+const importOpen = ref(false);
+const importing = ref(false);
+const csvText = ref('');
+const importResult = ref(null);
+
+async function exportCsv() {
+  try {
+    const res = await api.get('/orders/export', {
+      params: {
+        search: filters.search || undefined,
+        status: filters.status || undefined,
+        paymentStatus: filters.paymentStatus || undefined,
+        dateFrom: filters.dateFrom || undefined,
+        dateTo: filters.dateTo || undefined,
+      },
+      responseType: 'blob',
+    });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    ui.notify('Orders exported to CSV');
+  } catch (err) {
+    ui.notify(getApiErrorMessage(err), 'error');
+  }
+}
+
+function downloadSampleCsv() {
+  const sample = [
+    'customer_name,customer_phone,address,district,product_name,sku,quantity,unit_price,discount,delivery_charge,advance_amount,payment_method,courier_name,note',
+    'Tasnim Akter,01711223344,"House 12, Dhanmondi",Dhaka,Jamdani Sharee,,1,2500,100,120,500,BKASH,Steadfast,Call before delivery',
+  ].join('\r\n');
+  const blob = new Blob([`\uFEFF${sample}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'picof-orders-sample.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function handleCsvFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    csvText.value = String(reader.result || '');
+  };
+  reader.readAsText(file);
+}
+
+async function submitImportCsv() {
+  importing.value = true;
+  importResult.value = null;
+  try {
+    const { data } = await api.post('/orders/import', { csvText: csvText.value });
+    importResult.value = data.data;
+    ui.notify(`Imported ${data.data.importedCount} orders`);
+    await fetchOrders(1);
+  } catch (err) {
+    ui.notify(getApiErrorMessage(err), 'error');
+  } finally {
+    importing.value = false;
+  }
+}
 
 async function fetchOrders(page = 1) {
   loading.value = true;

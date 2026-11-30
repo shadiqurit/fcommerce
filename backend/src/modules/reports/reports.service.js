@@ -17,7 +17,7 @@ export async function getSalesReport(shopId, query) {
   const { dateFrom, dateTo } = parseDateRange(query);
   const groupBy = query.groupBy === 'monthly' ? 'monthly' : 'daily';
 
-  const [orders, payments, expenses] = await Promise.all([
+  const [orders, payments, expenses, costAgg] = await Promise.all([
     prisma.order.findMany({
       where: {
         shopId,
@@ -46,6 +46,16 @@ export async function getSalesReport(shopId, query) {
         expenseDate: { gte: dateFrom, lte: dateTo },
       },
       select: { expenseDate: true, amount: true },
+    }),
+    prisma.orderItem.aggregate({
+      where: {
+        order: {
+          shopId,
+          orderStatus: { notIn: ['CANCELLED', 'RETURNED'] },
+          orderDate: { gte: dateFrom, lte: dateTo },
+        },
+      },
+      _sum: { totalCost: true },
     }),
   ]);
 
@@ -126,6 +136,11 @@ export async function getSalesReport(shopId, query) {
       expenses: fromPaisa(b.expensePaisa),
     }));
 
+  const totalCostPaisa = toPaisa(costAgg._sum.totalCost?.toString() || '0');
+  const netProductSalesPaisa = orderValuePaisa - deliveryPaisa;
+  const grossProfitPaisa = netProductSalesPaisa - totalCostPaisa;
+  const netProfitPaisa = grossProfitPaisa - totalExpensesPaisa;
+
   return {
     range: { dateFrom, dateTo, groupBy },
     summary: {
@@ -138,7 +153,10 @@ export async function getSalesReport(shopId, query) {
       cancelledOrReturnedValue: fromPaisa(cancelledValuePaisa),
       totalDiscount: fromPaisa(discountPaisa),
       totalDeliveryCharge: fromPaisa(deliveryPaisa),
+      totalCost: fromPaisa(totalCostPaisa),
+      grossProfit: fromPaisa(grossProfitPaisa),
       totalExpenses: fromPaisa(totalExpensesPaisa),
+      netProfit: fromPaisa(netProfitPaisa),
       netCashFlow: fromPaisa(collectedPaymentsPaisa - totalExpensesPaisa),
     },
     breakdown,
@@ -214,25 +232,31 @@ export async function getProductsSalesReport(shopId, query) {
     select: {
       productId: true,
       productName: true,
+      variantLabel: true,
       quantity: true,
       totalPrice: true,
+      totalCost: true,
     },
   });
 
   const map = new Map();
   for (const item of items) {
-    const key = item.productId ? `P:${item.productId}` : `C:${item.productName}`;
+    const key = item.productId
+      ? `P:${item.productId}:${item.variantLabel || ''}`
+      : `C:${item.productName}`;
     if (!map.has(key)) {
       map.set(key, {
         productId: item.productId,
-        productName: item.productName,
+        productName: item.variantLabel ? `${item.productName} (${item.variantLabel})` : item.productName,
         quantitySold: 0,
         revenuePaisa: 0n,
+        costPaisa: 0n,
       });
     }
     const entry = map.get(key);
     entry.quantitySold += item.quantity;
     entry.revenuePaisa += toPaisa(item.totalPrice);
+    entry.costPaisa += toPaisa(item.totalCost || 0);
   }
 
   const products = Array.from(map.values())
@@ -242,6 +266,8 @@ export async function getProductsSalesReport(shopId, query) {
       productName: p.productName,
       quantitySold: p.quantitySold,
       orderValue: fromPaisa(p.revenuePaisa),
+      totalCost: fromPaisa(p.costPaisa),
+      grossProfit: fromPaisa(p.revenuePaisa - p.costPaisa),
     }));
 
   return {

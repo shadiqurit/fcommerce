@@ -62,7 +62,12 @@
               </thead>
               <tbody class="divide-y divide-slate-100">
                 <tr v-for="item in order.items" :key="item.id">
-                  <td class="px-4 py-3 font-medium text-slate-900">{{ item.productName }}</td>
+                  <td class="px-4 py-3 font-medium text-slate-900">
+                    {{ item.productName }}
+                    <span v-if="item.variantLabel" class="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
+                      {{ item.variantLabel }}
+                    </span>
+                  </td>
                   <td class="px-4 py-3 text-right">{{ item.quantity }}</td>
                   <td class="px-4 py-3 text-right">{{ formatBDT(item.unitPrice) }}</td>
                   <td class="px-4 py-3 text-right font-semibold">{{ formatBDT(item.totalPrice) }}</td>
@@ -96,8 +101,33 @@
                 <span>{{ t('orders.dueAmount') }}</span>
                 <span>{{ formatBDT(order.dueAmount) }}</span>
               </div>
+              <div class="mt-2 flex justify-between border-t border-dashed border-slate-300 pt-2 text-xs text-slate-600">
+                <span>Product Cost</span>
+                <span>{{ formatBDT(order.totalCost) }}</span>
+              </div>
+              <div class="flex justify-between text-xs font-semibold" :class="Number(order.grossProfit) >= 0 ? 'text-emerald-700' : 'text-rose-700'">
+                <span>Estimated Gross Profit</span>
+                <span>{{ formatBDT(order.grossProfit) }}</span>
+              </div>
             </div>
           </div>
+        </div>
+
+        <!-- Order Status History & Activity Timeline -->
+        <div class="card p-5">
+          <h2 class="text-sm font-semibold text-slate-900">Order Activity Timeline</h2>
+          <ol v-if="order.statusHistory?.length" class="mt-4 space-y-3 border-l-2 border-emerald-200 pl-4">
+            <li v-for="ev in order.statusHistory" :key="ev.id" class="relative">
+              <span class="absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full bg-emerald-600"></span>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-slate-900">{{ ev.eventType.replace(/_/g, ' ') }}</span>
+                <span class="text-[11px] text-slate-500">{{ formatDate(ev.createdAt, true) }}</span>
+              </div>
+              <p v-if="ev.note" class="mt-0.5 text-xs text-slate-600">{{ ev.note }}</p>
+              <p v-if="ev.user?.name" class="text-[11px] text-slate-400">By {{ ev.user.name }}</p>
+            </li>
+          </ol>
+          <p v-else class="mt-3 text-xs text-slate-500">No timeline events yet.</p>
         </div>
 
         <!-- Payment History -->

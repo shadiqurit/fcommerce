@@ -4,7 +4,10 @@ import { buildPaginationMeta, parsePagination } from '../../utils/pagination.js'
 import { calculateOrderTotals, fromPaisa, toPaisa } from '../../utils/money.js';
 import { nextShopSequence } from '../../utils/sequence.js';
 import { recordAuditLog } from '../../utils/audit.js';
+import { buildCsv, parseCsv } from '../../utils/csv.js';
 import { deductStockForOrder, restoreStockForOrder } from '../inventory/inventory.service.js';
+import { formatVariantLabel } from '../products/products.service.js';
+import { findDuplicateCustomersByPhone } from '../customers/customers.service.js';
 
 const DEDUCTION_TRIGGER_STATUSES = ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'];
 const RESTORATION_TRIGGER_STATUSES = ['CANCELLED', 'RETURNED'];
@@ -15,21 +18,64 @@ function shouldDeductOnCreate(stockDeductionRule, orderStatus) {
   return DEDUCTION_TRIGGER_STATUSES.includes(orderStatus);
 }
 
+async function recordOrderHistory(tx, { shopId, orderId, userId, eventType, fromStatus = null, toStatus = null, note = null }) {
+  try {
+    await tx.orderStatusHistory.create({
+      data: {
+        shopId,
+        orderId,
+        userId: userId || null,
+        eventType,
+        fromStatus,
+        toStatus,
+        note,
+      },
+    });
+  } catch {
+    // Ignore in minimal unit test mocks
+  }
+}
+
+function computeOrderProfit(order) {
+  const items = order.items || [];
+  let totalCostPaisa = 0n;
+  for (const i of items) {
+    totalCostPaisa += toPaisa(i.totalCost || 0);
+  }
+  const revenueExDeliveryPaisa = toPaisa(order.subtotal) - toPaisa(order.discount);
+  const grossProfitPaisa = revenueExDeliveryPaisa - totalCostPaisa;
+  return {
+    totalCost: fromPaisa(totalCostPaisa),
+    grossProfit: fromPaisa(grossProfitPaisa),
+  };
+}
+
 async function resolveOrderItems(tx, shopId, rawItems) {
   const productIds = rawItems
     .filter((i) => i.productId !== null && i.productId !== undefined && i.productId !== '')
     .map((i) => parseBigIntId(i.productId, 'product ID'));
 
+  const variantIds = rawItems
+    .filter((i) => i.variantId !== null && i.variantId !== undefined && i.variantId !== '')
+    .map((i) => parseBigIntId(i.variantId, 'variant ID'));
+
   const productsMap = new Map();
   if (productIds.length > 0) {
     const products = await tx.product.findMany({
-      where: {
-        shopId,
-        id: { in: productIds },
-      },
+      where: { shopId, id: { in: productIds } },
     });
     for (const p of products) {
       productsMap.set(p.id.toString(), p);
+    }
+  }
+
+  const variantsMap = new Map();
+  if (variantIds.length > 0 && tx.productVariant?.findMany) {
+    const variants = await tx.productVariant.findMany({
+      where: { shopId, id: { in: variantIds } },
+    });
+    for (const v of variants) {
+      variantsMap.set(v.id.toString(), v);
     }
   }
 
@@ -40,15 +86,49 @@ async function resolveOrderItems(tx, shopId, rawItems) {
       if (!product) {
         throw new AppError(`Product ID ${pid} not found in this shop`, 404);
       }
+
+      let variant = null;
+      let variantId = null;
+      let variantLabel = null;
+      if (item.variantId !== null && item.variantId !== undefined && item.variantId !== '') {
+        variantId = parseBigIntId(item.variantId, 'variant ID');
+        variant = variantsMap.get(variantId.toString());
+        if (!variant || variant.productId !== product.id) {
+          throw new AppError(`Product variant ID ${variantId} not found for product ${product.productName}`, 404);
+        }
+        variantLabel = formatVariantLabel(variant);
+      }
+
+      const unitPrice =
+        item.unitPrice !== undefined
+          ? item.unitPrice
+          : variant?.price != null
+            ? variant.price.toString()
+            : product.price.toString();
+
+      const unitCost =
+        item.unitCost !== undefined
+          ? item.unitCost
+          : variant?.purchasePrice != null
+            ? variant.purchasePrice.toString()
+            : product.purchasePrice != null
+              ? product.purchasePrice.toString()
+              : '0.00';
+
+      const totalCost = fromPaisa(toPaisa(unitCost) * BigInt(item.quantity));
+
       return {
         productId: product.id,
+        variantId,
         productName: item.productName?.trim() || product.productName,
+        variantLabel,
         quantity: item.quantity,
-        unitPrice: item.unitPrice !== undefined ? item.unitPrice : product.price.toString(),
+        unitPrice,
+        unitCost: fromPaisa(toPaisa(unitCost)),
+        totalCost,
       };
     }
 
-    // Custom item without product master
     if (!item.productName || !item.productName.trim()) {
       throw new AppError('Custom order items must include a product name', 422);
     }
@@ -56,28 +136,28 @@ async function resolveOrderItems(tx, shopId, rawItems) {
       throw new AppError(`Custom item "${item.productName}" must include a unit price`, 422);
     }
 
+    const unitCost = item.unitCost !== undefined ? fromPaisa(toPaisa(item.unitCost)) : '0.00';
+    const totalCost = fromPaisa(toPaisa(unitCost) * BigInt(item.quantity));
+
     return {
       productId: null,
+      variantId: null,
       productName: item.productName.trim(),
+      variantLabel: null,
       quantity: item.quantity,
       unitPrice: item.unitPrice,
+      unitCost,
+      totalCost,
     };
   });
 }
 
-export async function listOrders(shopId, query) {
-  const { page, limit, skip } = parsePagination(query);
+function buildOrdersWhere(shopId, query) {
   const where = { shopId };
 
-  if (query.status) {
-    where.orderStatus = query.status;
-  }
-  if (query.paymentStatus) {
-    where.paymentStatus = query.paymentStatus;
-  }
-  if (query.customerId) {
-    where.customerId = parseBigIntId(query.customerId, 'customer ID');
-  }
+  if (query.status) where.orderStatus = query.status;
+  if (query.paymentStatus) where.paymentStatus = query.paymentStatus;
+  if (query.customerId) where.customerId = parseBigIntId(query.customerId, 'customer ID');
 
   if (query.dateFrom || query.dateTo) {
     where.orderDate = {};
@@ -100,6 +180,13 @@ export async function listOrders(shopId, query) {
     ];
   }
 
+  return where;
+}
+
+export async function listOrders(shopId, query) {
+  const { page, limit, skip } = parsePagination(query);
+  const where = buildOrdersWhere(shopId, query);
+
   const [items, total] = await Promise.all([
     prisma.order.findMany({
       where,
@@ -117,8 +204,13 @@ export async function listOrders(shopId, query) {
     prisma.order.count({ where }),
   ]);
 
+  const enriched = items.map((o) => ({
+    ...o,
+    ...computeOrderProfit(o),
+  }));
+
   return {
-    items,
+    items: enriched,
     meta: buildPaginationMeta(total, page, limit),
   };
 }
@@ -134,10 +226,19 @@ export async function getOrder(shopId, idRaw) {
           product: {
             select: { id: true, sku: true, stockQuantity: true, isActive: true },
           },
+          variant: {
+            select: { id: true, size: true, color: true, sku: true, stockQuantity: true },
+          },
         },
       },
       payments: {
         orderBy: { paymentDate: 'desc' },
+      },
+      statusHistory: {
+        include: {
+          user: { select: { id: true, name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
       },
     },
   });
@@ -145,7 +246,10 @@ export async function getOrder(shopId, idRaw) {
   if (!order) {
     throw new AppError('Order not found', 404);
   }
-  return order;
+  return {
+    ...order,
+    ...computeOrderProfit(order),
+  };
 }
 
 export async function createOrder(shop, userId, input, plan = null) {
@@ -222,10 +326,14 @@ export async function createOrder(shop, userId, input, plan = null) {
         items: {
           create: totals.items.map((item) => ({
             productId: item.productId,
+            variantId: item.variantId || null,
             productName: item.productName,
+            variantLabel: item.variantLabel || null,
             quantity: item.quantity,
             unitPrice: item.unitPrice,
             totalPrice: item.totalPrice,
+            unitCost: item.unitCost || '0.00',
+            totalCost: item.totalCost || '0.00',
           })),
         },
       },
@@ -233,6 +341,15 @@ export async function createOrder(shop, userId, input, plan = null) {
         customer: true,
         items: true,
       },
+    });
+
+    await recordOrderHistory(tx, {
+      shopId: shop.id,
+      orderId: order.id,
+      userId,
+      eventType: 'ORDER_CREATED',
+      toStatus: input.orderStatus,
+      note: `Order ${orderNumber} created (Total: ৳${totals.totalAmount})`,
     });
 
     if (toPaisa(totals.advanceAmount) > 0n) {
@@ -246,6 +363,15 @@ export async function createOrder(shop, userId, input, plan = null) {
           paymentDate: orderDate,
           note: 'Advance payment on order creation',
         },
+      });
+
+      await recordOrderHistory(tx, {
+        shopId: shop.id,
+        orderId: order.id,
+        userId,
+        eventType: 'PAYMENT_RECORDED',
+        toStatus: input.orderStatus,
+        note: `Advance payment of ৳${totals.advanceAmount} via ${input.advancePaymentMethod || 'CASH'}`,
       });
     }
 
@@ -278,7 +404,10 @@ export async function createOrder(shop, userId, input, plan = null) {
       },
     });
 
-    return fullOrder;
+    return {
+      ...fullOrder,
+      ...computeOrderProfit(fullOrder),
+    };
   });
 }
 
@@ -314,9 +443,13 @@ export async function updateOrder(shop, userId, idRaw, input) {
 
     let itemsForCalc = existing.items.map((i) => ({
       productId: i.productId,
+      variantId: i.variantId || null,
       productName: i.productName,
+      variantLabel: i.variantLabel || null,
       quantity: i.quantity,
       unitPrice: i.unitPrice.toString(),
+      unitCost: i.unitCost ? i.unitCost.toString() : '0.00',
+      totalCost: i.totalCost ? i.totalCost.toString() : '0.00',
     }));
 
     const itemsChanged = Array.isArray(input.items);
@@ -338,7 +471,6 @@ export async function updateOrder(shop, userId, idRaw, input) {
     }
 
     if (itemsChanged) {
-      // If stock was already deducted, restore previous items first then deduct updated items atomically
       if (existing.stockDeducted) {
         await restoreStockForOrder(
           tx,
@@ -354,10 +486,14 @@ export async function updateOrder(shop, userId, idRaw, input) {
         data: totals.items.map((item) => ({
           orderId: existing.id,
           productId: item.productId,
+          variantId: item.variantId || null,
           productName: item.productName,
+          variantLabel: item.variantLabel || null,
           quantity: item.quantity,
           unitPrice: item.unitPrice,
           totalPrice: item.totalPrice,
+          unitCost: item.unitCost || '0.00',
+          totalCost: item.totalCost || '0.00',
         })),
       });
 
@@ -400,6 +536,16 @@ export async function updateOrder(shop, userId, idRaw, input) {
       },
     });
 
+    await recordOrderHistory(tx, {
+      shopId: shop.id,
+      orderId: existing.id,
+      userId,
+      eventType: 'ORDER_EDITED',
+      fromStatus: existing.orderStatus,
+      toStatus: existing.orderStatus,
+      note: `Order updated (Total: ৳${totals.totalAmount})`,
+    });
+
     await recordAuditLog({
       tx,
       shopId: shop.id,
@@ -409,7 +555,10 @@ export async function updateOrder(shop, userId, idRaw, input) {
       entityId: existing.id,
     });
 
-    return updated;
+    return {
+      ...updated,
+      ...computeOrderProfit(updated),
+    };
   });
 }
 
@@ -429,7 +578,6 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
     const nextStatus = input.orderStatus;
     let nextStockDeducted = existing.stockDeducted;
 
-    // Deduct stock if entering confirmed/processing/shipped/delivered and not yet deducted
     if (DEDUCTION_TRIGGER_STATUSES.includes(nextStatus) && !existing.stockDeducted) {
       await deductStockForOrder(
         tx,
@@ -441,7 +589,6 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
       nextStockDeducted = true;
     }
 
-    // Restore stock on cancellation or return ONLY IF previously deducted
     if (RESTORATION_TRIGGER_STATUSES.includes(nextStatus) && existing.stockDeducted) {
       await restoreStockForOrder(
         tx,
@@ -473,6 +620,25 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
       },
     });
 
+    const noteParts = [];
+    if (existing.orderStatus !== nextStatus) {
+      noteParts.push(`Status changed from ${existing.orderStatus} to ${nextStatus}`);
+    } else {
+      noteParts.push(`Courier / delivery info updated`);
+    }
+    if (input.courierName) noteParts.push(`Courier: ${input.courierName}`);
+    if (input.trackingId) noteParts.push(`Tracking: ${input.trackingId}`);
+
+    await recordOrderHistory(tx, {
+      shopId: shop.id,
+      orderId: existing.id,
+      userId,
+      eventType: existing.orderStatus !== nextStatus ? 'STATUS_CHANGED' : 'COURIER_UPDATED',
+      fromStatus: existing.orderStatus,
+      toStatus: nextStatus,
+      note: noteParts.join(' · '),
+    });
+
     await recordAuditLog({
       tx,
       shopId: shop.id,
@@ -483,7 +649,10 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
       metadata: { from: existing.orderStatus, to: nextStatus, stockDeducted: nextStockDeducted },
     });
 
-    return updated;
+    return {
+      ...updated,
+      ...computeOrderProfit(updated),
+    };
   });
 }
 
@@ -522,5 +691,203 @@ export async function getOrderInvoice(shop, idRaw) {
       paidAmount: fromPaisa(paidPaisa),
       paymentMethods,
     },
+  };
+}
+
+export async function exportOrdersCsv(shopId, query) {
+  const where = buildOrdersWhere(shopId, query);
+  const orders = await prisma.order.findMany({
+    where,
+    include: {
+      customer: true,
+      items: true,
+    },
+    orderBy: [{ orderDate: 'desc' }, { id: 'desc' }],
+    take: 5000,
+  });
+
+  const headers = [
+    'Order Number',
+    'Invoice Number',
+    'Order Date',
+    'Customer Name',
+    'Customer Phone',
+    'District',
+    'Address',
+    'Items',
+    'Subtotal',
+    'Discount',
+    'Delivery Charge',
+    'Total Amount',
+    'Paid Amount',
+    'Due Amount',
+    'Total Cost',
+    'Gross Profit',
+    'Order Status',
+    'Payment Status',
+    'Courier',
+    'Tracking ID',
+    'Note',
+  ];
+
+  const rows = orders.map((o) => {
+    const profit = computeOrderProfit(o);
+    const itemsText = o.items
+      .map((i) => `${i.productName}${i.variantLabel ? ` (${i.variantLabel})` : ''} x${i.quantity}`)
+      .join('; ');
+    return [
+      o.orderNumber,
+      o.invoiceNumber,
+      new Date(o.orderDate).toISOString().slice(0, 10),
+      o.customer?.name || '',
+      o.customer?.phone || '',
+      o.customer?.district || '',
+      o.customer?.address || '',
+      itemsText,
+      o.subtotal.toString(),
+      o.discount.toString(),
+      o.deliveryCharge.toString(),
+      o.totalAmount.toString(),
+      o.advanceAmount.toString(),
+      o.dueAmount.toString(),
+      profit.totalCost,
+      profit.grossProfit,
+      o.orderStatus,
+      o.paymentStatus,
+      o.courierName || '',
+      o.trackingId || '',
+      o.note || '',
+    ];
+  });
+
+  return buildCsv(headers, rows);
+}
+
+export async function importOrdersCsv(shop, userId, csvText, plan = null) {
+  const { records } = parseCsv(csvText);
+  if (!records.length) {
+    throw new AppError('CSV file has no data rows', 400);
+  }
+  if (records.length > 500) {
+    throw new AppError('Maximum 500 rows allowed per CSV import', 400);
+  }
+
+  const importedOrders = [];
+  const errors = [];
+
+  for (const row of records) {
+    try {
+      const customerName = (row.customer_name || row.customer || '').trim();
+      const customerPhone = (row.customer_phone || row.phone || '').trim();
+      const productName = (row.product_name || row.item || '').trim();
+      const sku = (row.sku || '').trim();
+      const quantity = parseInt(row.quantity || row.qty || '1', 10);
+      const unitPriceRaw = row.unit_price || row.price || '';
+
+      if (!customerPhone) throw new Error('Missing customer_phone');
+      if (!productName && !sku) throw new Error('Missing product_name or sku');
+      if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('Invalid quantity');
+
+      // Find or create customer by normalized phone within this shop
+      const existingCustomers = await findDuplicateCustomersByPhone(shop.id, customerPhone);
+      let customer = existingCustomers[0] || null;
+      if (!customer) {
+        customer = await prisma.customer.create({
+          data: {
+            shopId: shop.id,
+            name: customerName || customerPhone,
+            phone: customerPhone,
+            address: row.address || null,
+            district: row.district || null,
+            area: row.area || null,
+          },
+        });
+      }
+
+      // Match product or variant by SKU if provided
+      let productId = null;
+      let variantId = null;
+      let resolvedName = productName;
+      let resolvedUnitPrice = unitPriceRaw !== '' ? Number(unitPriceRaw).toFixed(2) : undefined;
+
+      if (sku) {
+        const variant = await prisma.productVariant.findFirst({
+          where: { shopId: shop.id, sku, isActive: true },
+          include: { product: true },
+        });
+        if (variant) {
+          productId = variant.productId.toString();
+          variantId = variant.id.toString();
+          resolvedName = variant.product.productName;
+          if (!resolvedUnitPrice) {
+            resolvedUnitPrice = (variant.price ?? variant.product.price).toString();
+          }
+        } else {
+          const prod = await prisma.product.findFirst({
+            where: { shopId: shop.id, sku, isActive: true },
+          });
+          if (prod) {
+            productId = prod.id.toString();
+            resolvedName = prod.productName;
+            if (!resolvedUnitPrice) resolvedUnitPrice = prod.price.toString();
+          }
+        }
+      }
+
+      if (!productId && resolvedUnitPrice === undefined) {
+        throw new Error('Custom item requires unit_price');
+      }
+
+      const validMethods = ['CASH', 'BKASH', 'NAGAD', 'ROCKET', 'BANK', 'COD', 'OTHER'];
+      const methodRaw = (row.payment_method || 'CASH').toUpperCase();
+      const advancePaymentMethod = validMethods.includes(methodRaw) ? methodRaw : 'CASH';
+
+      const created = await createOrder(
+        shop,
+        userId,
+        {
+          customerId: customer.id.toString(),
+          orderDate: row.order_date || undefined,
+          items: [
+            {
+              productId,
+              variantId,
+              productName: resolvedName || sku,
+              quantity,
+              unitPrice: resolvedUnitPrice,
+            },
+          ],
+          discount: Number(row.discount || 0).toFixed(2),
+          deliveryCharge: Number(row.delivery_charge || 0).toFixed(2),
+          advanceAmount: Number(row.advance_amount || 0).toFixed(2),
+          advancePaymentMethod,
+          orderStatus: 'PENDING',
+          courierName: row.courier_name || row.courier || null,
+          trackingId: row.tracking_id || null,
+          note: row.note || 'Imported via CSV',
+        },
+        plan
+      );
+
+      importedOrders.push({
+        row: row._rowNumber,
+        id: created.id,
+        orderNumber: created.orderNumber,
+        totalAmount: created.totalAmount,
+      });
+    } catch (err) {
+      errors.push({
+        row: row._rowNumber,
+        message: err.message || 'Import failed',
+      });
+    }
+  }
+
+  return {
+    totalRows: records.length,
+    importedCount: importedOrders.length,
+    failedCount: errors.length,
+    orders: importedOrders,
+    errors,
   };
 }

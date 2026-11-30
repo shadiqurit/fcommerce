@@ -69,9 +69,11 @@
           <p class="mt-1 text-xl font-bold text-rose-700">{{ formatBDT(reportData.summary.outstandingReceivables) }}</p>
         </div>
         <div class="card p-4">
-          <p class="text-xs text-slate-500">{{ t('reports.netCashFlow') }}</p>
-          <p class="mt-1 text-xl font-bold text-slate-900">{{ formatBDT(reportData.summary.netCashFlow) }}</p>
-          <p class="mt-1 text-xs text-slate-500">{{ t('expenses.title') }}: {{ formatBDT(reportData.summary.totalExpenses) }}</p>
+          <p class="text-xs text-slate-500">Gross / Net Profit</p>
+          <p class="mt-1 text-xl font-bold text-emerald-700">{{ formatBDT(reportData.summary.grossProfit) }}</p>
+          <p class="mt-1 text-xs text-slate-500">
+            Net: {{ formatBDT(reportData.summary.netProfit) }} · Cost: {{ formatBDT(reportData.summary.totalCost) }}
+          </p>
         </div>
       </div>
 
@@ -155,6 +157,8 @@
             <th class="px-4 py-3">{{ t('products.productName') }}</th>
             <th class="px-4 py-3 text-right">{{ t('orders.qty') }}</th>
             <th class="px-4 py-3 text-right">{{ t('reports.orderValue') }}</th>
+            <th class="px-4 py-3 text-right">Cost</th>
+            <th class="px-4 py-3 text-right">Gross Profit</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
@@ -162,6 +166,8 @@
             <td class="px-4 py-3 font-medium">{{ p.productName }}</td>
             <td class="px-4 py-3 text-right">{{ p.quantitySold }}</td>
             <td class="px-4 py-3 text-right font-semibold">{{ formatBDT(p.orderValue) }}</td>
+            <td class="px-4 py-3 text-right text-slate-600">{{ formatBDT(p.totalCost) }}</td>
+            <td class="px-4 py-3 text-right font-semibold text-emerald-700">{{ formatBDT(p.grossProfit) }}</td>
           </tr>
         </tbody>
       </table>

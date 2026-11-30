@@ -75,8 +75,20 @@
                   {{ p.productName }} (৳{{ p.price }} | Stock: {{ p.stockQuantity }})
                 </option>
               </select>
+              <select
+                v-if="!item.isCustom && getProductVariants(item.productId).length"
+                v-model="item.variantId"
+                required
+                class="input-field mt-2"
+                @change="onVariantSelect(item)"
+              >
+                <option value="">Select Size / Color variant...</option>
+                <option v-for="v in getProductVariants(item.productId)" :key="v.id" :value="String(v.id)">
+                  {{ [v.size, v.color].filter(Boolean).join(' / ') || v.sku }} (Stock: {{ v.stockQuantity }})
+                </option>
+              </select>
               <input
-                v-else
+                v-else-if="item.isCustom"
                 v-model="item.productName"
                 type="text"
                 required
@@ -317,22 +329,36 @@ const previewDue = computed(() => {
 });
 
 function addCatalogRow() {
-  form.items.push({ isCustom: false, productId: '', productName: '', quantity: 1, unitPrice: 0 });
+  form.items.push({ isCustom: false, productId: '', variantId: '', productName: '', quantity: 1, unitPrice: 0 });
 }
 
 function addCustomRow() {
-  form.items.push({ isCustom: true, productId: '', productName: '', quantity: 1, unitPrice: 0 });
+  form.items.push({ isCustom: true, productId: '', variantId: '', productName: '', quantity: 1, unitPrice: 0 });
 }
 
 function removeRow(idx) {
   if (form.items.length > 1) form.items.splice(idx, 1);
 }
 
+function getProductVariants(productId) {
+  const prod = products.value.find((p) => String(p.id) === String(productId));
+  return prod?.variants || [];
+}
+
 function onProductSelect(item) {
   const prod = products.value.find((p) => String(p.id) === String(item.productId));
+  item.variantId = '';
   if (prod) {
     item.productName = prod.productName;
     item.unitPrice = Number(prod.price);
+  }
+}
+
+function onVariantSelect(item) {
+  const variants = getProductVariants(item.productId);
+  const v = variants.find((vr) => String(vr.id) === String(item.variantId));
+  if (v && v.price != null) {
+    item.unitPrice = Number(v.price);
   }
 }
 
@@ -374,6 +400,7 @@ async function loadData() {
       form.items = o.items.map((i) => ({
         isCustom: !i.productId,
         productId: i.productId ? String(i.productId) : '',
+        variantId: i.variantId ? String(i.variantId) : '',
         productName: i.productName,
         quantity: i.quantity,
         unitPrice: Number(i.unitPrice),
@@ -391,6 +418,7 @@ async function handleSubmit() {
   try {
     const itemsPayload = form.items.map((item) => ({
       productId: item.isCustom ? null : item.productId || null,
+      variantId: item.isCustom ? null : item.variantId || null,
       productName: item.productName || undefined,
       quantity: Number(item.quantity),
       unitPrice: Number(item.unitPrice).toFixed(2),

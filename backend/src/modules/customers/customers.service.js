@@ -4,6 +4,46 @@ import { buildPaginationMeta, parsePagination } from '../../utils/pagination.js'
 import { fromPaisa, toPaisa } from '../../utils/money.js';
 import { recordAuditLog } from '../../utils/audit.js';
 
+/**
+ * Normalizes Bangladesh phone numbers for duplicate detection.
+ * E.g. "+880 1711-223344", "8801711223344", "01711223344" -> "01711223344"
+ */
+export function normalizeBdPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('880') && digits.length === 13) {
+    return digits.slice(2);
+  }
+  if (digits.startsWith('88') && digits.length === 13) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+export async function findDuplicateCustomersByPhone(shopId, phone, excludeId = null) {
+  const targetNorm = normalizeBdPhone(phone);
+  if (!targetNorm || targetNorm.length < 5) return [];
+
+  const lastFour = targetNorm.slice(-4);
+  const candidates = await prisma.customer.findMany({
+    where: {
+      shopId,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+      OR: [
+        { phone: { contains: lastFour } },
+        { alternativePhone: { contains: lastFour } },
+      ],
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 50,
+  });
+
+  return candidates.filter((c) => {
+    const p1 = normalizeBdPhone(c.phone);
+    const p2 = normalizeBdPhone(c.alternativePhone);
+    return p1 === targetNorm || (p2 && p2 === targetNorm);
+  });
+}
+
 export async function listCustomers(shopId, query) {
   const { page, limit, skip } = parsePagination(query);
   const search = (query.search || '').trim();
@@ -67,15 +107,8 @@ export async function getCustomer(shopId, idRaw) {
     include: {
       orders: {
         orderBy: { orderDate: 'desc' },
-        select: {
-          id: true,
-          orderNumber: true,
-          invoiceNumber: true,
-          orderDate: true,
-          totalAmount: true,
-          dueAmount: true,
-          orderStatus: true,
-          paymentStatus: true,
+        include: {
+          items: true,
         },
       },
     },
@@ -86,25 +119,71 @@ export async function getCustomer(shopId, idRaw) {
   }
 
   let totalPurchasePaisa = 0n;
+  let totalPaidPaisa = 0n;
   let totalDuePaisa = 0n;
+  let activeOrders = 0;
+  const itemAgg = new Map();
+
   for (const o of customer.orders) {
     if (!['CANCELLED', 'RETURNED'].includes(o.orderStatus)) {
+      activeOrders += 1;
       totalPurchasePaisa += toPaisa(o.totalAmount);
+      totalPaidPaisa += toPaisa(o.advanceAmount);
       totalDuePaisa += toPaisa(o.dueAmount);
+
+      for (const item of o.items || []) {
+        const key = `${item.productId || 'custom'}:${item.variantId || 'base'}:${item.productName}`;
+        if (!itemAgg.has(key)) {
+          itemAgg.set(key, {
+            productName: item.productName,
+            variantLabel: item.variantLabel || null,
+            totalQuantity: 0,
+            totalSpentPaisa: 0n,
+          });
+        }
+        const entry = itemAgg.get(key);
+        entry.totalQuantity += item.quantity;
+        entry.totalSpentPaisa += toPaisa(item.totalPrice);
+      }
     }
   }
 
+  const purchasedItems = Array.from(itemAgg.values())
+    .sort((a, b) => b.totalQuantity - a.totalQuantity)
+    .map((p) => ({
+      productName: p.productName,
+      variantLabel: p.variantLabel,
+      totalQuantity: p.totalQuantity,
+      totalSpent: fromPaisa(p.totalSpentPaisa),
+    }));
+
   return {
     ...customer,
+    purchasedItems,
     summary: {
       totalOrders: customer.orders.length,
+      activeOrders,
+      isRepeatBuyer: activeOrders >= 2,
+      lastOrderDate: customer.orders[0]?.orderDate || null,
       totalPurchaseAmount: fromPaisa(totalPurchasePaisa),
+      totalPaid: fromPaisa(totalPaidPaisa),
       totalDue: fromPaisa(totalDuePaisa),
     },
   };
 }
 
 export async function createCustomer(shopId, userId, input) {
+  if (!input.allowDuplicate) {
+    const duplicates = await findDuplicateCustomersByPhone(shopId, input.phone);
+    if (duplicates.length > 0) {
+      throw new AppError(
+        `A customer with phone "${input.phone}" already exists (${duplicates[0].name})`,
+        409,
+        [{ field: 'phone', message: 'Duplicate phone number in this shop', duplicate: duplicates[0] }]
+      );
+    }
+  }
+
   const customer = await prisma.customer.create({
     data: {
       shopId,
@@ -135,6 +214,17 @@ export async function updateCustomer(shopId, userId, idRaw, input) {
   });
   if (!existing) {
     throw new AppError('Customer not found', 404);
+  }
+
+  if (input.phone && !input.allowDuplicate) {
+    const duplicates = await findDuplicateCustomersByPhone(shopId, input.phone, id);
+    if (duplicates.length > 0) {
+      throw new AppError(
+        `Another customer with phone "${input.phone}" already exists (${duplicates[0].name})`,
+        409,
+        [{ field: 'phone', message: 'Duplicate phone number in this shop', duplicate: duplicates[0] }]
+      );
+    }
   }
 
   const updated = await prisma.customer.update({

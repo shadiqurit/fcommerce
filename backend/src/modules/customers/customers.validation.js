@@ -7,6 +7,7 @@ export const createCustomerSchema = z.object({
   address: z.string().trim().max(1000).optional().nullable(),
   district: z.string().trim().max(100).optional().nullable(),
   area: z.string().trim().max(100).optional().nullable(),
+  allowDuplicate: z.boolean().optional().default(false),
 });
 
 export const updateCustomerSchema = createCustomerSchema.partial();

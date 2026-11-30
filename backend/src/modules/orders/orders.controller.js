@@ -54,3 +54,24 @@ export async function invoice(req, res, next) {
     return next(err);
   }
 }
+
+export async function exportCsv(req, res, next) {
+  try {
+    const csv = await service.exportOrdersCsv(req.shop.id, req.query);
+    const filename = `orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    return res.status(200).send(csv);
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function importCsv(req, res, next) {
+  try {
+    const result = await service.importOrdersCsv(req.shop, req.user.id, req.body.csvText, req.plan);
+    return sendSuccess(res, result, `Imported ${result.importedCount} of ${result.totalRows} orders`, 201);
+  } catch (err) {
+    return next(err);
+  }
+}

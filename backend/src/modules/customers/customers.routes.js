@@ -10,6 +10,7 @@ const router = Router();
 router.use(authenticate, requireActiveShop);
 
 router.get('/', controller.list);
+router.get('/check-duplicate', controller.checkDuplicate);
 router.post('/', validate(createCustomerSchema), controller.create);
 router.get('/:id', controller.getOne);
 router.put('/:id', validate(updateCustomerSchema), controller.update);

@@ -1,6 +1,23 @@
 import { sendSuccess } from '../../utils/response.js';
 import * as service from './customers.service.js';
 
+export async function checkDuplicate(req, res, next) {
+  try {
+    const excludeId = req.query.excludeId ? BigInt(req.query.excludeId) : null;
+    const duplicates = await service.findDuplicateCustomersByPhone(
+      req.shop.id,
+      req.query.phone || '',
+      excludeId
+    );
+    return sendSuccess(res, {
+      isDuplicate: duplicates.length > 0,
+      duplicates,
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function list(req, res, next) {
   try {
     const { items, meta } = await service.listCustomers(req.shop.id, req.query);

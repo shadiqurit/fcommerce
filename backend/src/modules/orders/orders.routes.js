@@ -7,6 +7,7 @@ import * as paymentsController from '../payments/payments.controller.js';
 import { createPaymentSchema } from '../payments/payments.validation.js';
 import {
   createOrderSchema,
+  importOrdersCsvSchema,
   updateOrderSchema,
   updateOrderStatusSchema,
 } from './orders.validation.js';
@@ -16,6 +17,8 @@ const router = Router();
 router.use(authenticate, requireActiveShop);
 
 router.get('/', controller.list);
+router.get('/export', controller.exportCsv);
+router.post('/import', validate(importOrdersCsvSchema), controller.importCsv);
 router.post('/', validate(createOrderSchema), controller.create);
 router.get('/:id', controller.getOne);
 router.put('/:id', validate(updateOrderSchema), controller.update);

@@ -1,5 +1,6 @@
 import { prisma } from '../../config/prisma.js';
 import { fromPaisa, toPaisa } from '../../utils/money.js';
+import { listLowStockProducts } from '../products/products.service.js';
 
 function getDhakaDayRange(date = new Date()) {
   const start = new Date(date);
@@ -46,9 +47,14 @@ export async function getDashboardSummary(shop) {
     todayPaymentsAgg,
     monthlyPaymentsAgg,
     monthlyExpensesAgg,
-    lowStockCount,
     recentOrders,
-    lowStockProducts,
+    lowStockAll,
+    allActiveOrderItems,
+    monthlyActiveOrderItems,
+    totalDiscountAgg,
+    monthlyDiscountAgg,
+    totalSubtotalAgg,
+    monthlySubtotalAgg,
   ] = await Promise.all([
     prisma.order.count({ where: { shopId } }),
     prisma.order.count({
@@ -90,21 +96,44 @@ export async function getDashboardSummary(shop) {
       where: { shopId, expenseDate: { gte: month.start, lte: month.end } },
       _sum: { amount: true },
     }),
-    prisma.product.count({
-      where: { shopId, isActive: true, stockQuantity: { lte: threshold } },
-    }),
     prisma.order.findMany({
       where: { shopId },
       include: { customer: { select: { id: true, name: true, phone: true } } },
       orderBy: [{ orderDate: 'desc' }, { id: 'desc' }],
       take: 6,
     }),
-    prisma.product.findMany({
-      where: { shopId, isActive: true, stockQuantity: { lte: threshold } },
-      orderBy: { stockQuantity: 'asc' },
-      take: 6,
+    listLowStockProducts(shop, { threshold }),
+    prisma.orderItem.aggregate({
+      where: { order: activeOrderFilter },
+      _sum: { totalCost: true },
+    }),
+    prisma.orderItem.aggregate({
+      where: { order: { ...activeOrderFilter, orderDate: { gte: month.start, lte: month.end } } },
+      _sum: { totalCost: true },
+    }),
+    prisma.order.aggregate({ where: activeOrderFilter, _sum: { discount: true } }),
+    prisma.order.aggregate({
+      where: { ...activeOrderFilter, orderDate: { gte: month.start, lte: month.end } },
+      _sum: { discount: true },
+    }),
+    prisma.order.aggregate({ where: activeOrderFilter, _sum: { subtotal: true } }),
+    prisma.order.aggregate({
+      where: { ...activeOrderFilter, orderDate: { gte: month.start, lte: month.end } },
+      _sum: { subtotal: true },
     }),
   ]);
+
+  const totalCostPaisa = toPaisa(allActiveOrderItems._sum.totalCost?.toString() || '0');
+  const totalNetProductSalesPaisa =
+    toPaisa(totalSubtotalAgg._sum.subtotal?.toString() || '0') -
+    toPaisa(totalDiscountAgg._sum.discount?.toString() || '0');
+  const totalGrossProfitPaisa = totalNetProductSalesPaisa - totalCostPaisa;
+
+  const monthlyCostPaisa = toPaisa(monthlyActiveOrderItems._sum.totalCost?.toString() || '0');
+  const monthlyNetProductSalesPaisa =
+    toPaisa(monthlySubtotalAgg._sum.subtotal?.toString() || '0') -
+    toPaisa(monthlyDiscountAgg._sum.discount?.toString() || '0');
+  const monthlyGrossProfitPaisa = monthlyNetProductSalesPaisa - monthlyCostPaisa;
 
   return {
     counts: {
@@ -114,7 +143,7 @@ export async function getDashboardSummary(shop) {
       deliveredOrders,
       cancelledOrders,
       returnedOrders,
-      lowStockProducts: lowStockCount,
+      lowStockProducts: lowStockAll.length,
     },
     financials: {
       todayOrderValue: decToFixed(todayOrderValueAgg._sum.totalAmount),
@@ -125,9 +154,13 @@ export async function getDashboardSummary(shop) {
       totalCollectedPayments: decToFixed(totalPaymentsAgg._sum.amount),
       totalOutstandingDue: decToFixed(totalDueAgg._sum.dueAmount),
       monthlyExpenses: decToFixed(monthlyExpensesAgg._sum.amount),
+      totalCost: fromPaisa(totalCostPaisa),
+      totalGrossProfit: fromPaisa(totalGrossProfitPaisa),
+      monthlyCost: fromPaisa(monthlyCostPaisa),
+      monthlyGrossProfit: fromPaisa(monthlyGrossProfitPaisa),
     },
     recentOrders,
-    lowStockProducts,
+    lowStockProducts: lowStockAll.slice(0, 8),
   };
 }
 

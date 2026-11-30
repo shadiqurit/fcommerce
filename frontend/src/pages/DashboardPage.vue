@@ -42,8 +42,8 @@
         <div class="card p-4">
           <p class="text-xs font-medium text-rose-700">{{ t('dashboard.outstandingDue') }}</p>
           <p class="mt-2 text-2xl font-bold text-rose-700">{{ formatBDT(summary.financials.totalOutstandingDue) }}</p>
-          <p class="mt-1 text-xs text-slate-500">
-            {{ t('dashboard.monthlyExpenses') }}: {{ formatBDT(summary.financials.monthlyExpenses) }}
+          <p class="mt-1 text-xs text-emerald-700 font-medium">
+            Gross Profit: {{ formatBDT(summary.financials.totalGrossProfit) }}
           </p>
         </div>
       </div>

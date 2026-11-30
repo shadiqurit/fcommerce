@@ -11,6 +11,53 @@ export async function deductStockForOrder(tx, shopId, orderId, items, note = 'Or
   for (const item of items) {
     if (!item.productId) continue;
 
+    if (item.variantId) {
+      const varUpdated = await tx.productVariant.updateMany({
+        where: {
+          id: item.variantId,
+          shopId,
+          productId: item.productId,
+          stockQuantity: { gte: item.quantity },
+        },
+        data: {
+          stockQuantity: { decrement: item.quantity },
+        },
+      });
+
+      if (varUpdated.count === 0) {
+        const variant = await tx.productVariant.findFirst({
+          where: { id: item.variantId, shopId },
+        });
+        if (!variant) {
+          throw new AppError(`Product variant not found for item ${item.productName}`, 404);
+        }
+        throw new AppError(
+          `Insufficient stock for "${item.productName}" (${item.variantLabel || 'variant'}). Available: ${variant.stockQuantity}, required: ${item.quantity}`,
+          400
+        );
+      }
+
+      // Keep parent product total stock synchronized
+      await tx.product.updateMany({
+        where: { id: item.productId, shopId, stockQuantity: { gte: item.quantity } },
+        data: { stockQuantity: { decrement: item.quantity } },
+      });
+
+      await tx.inventoryMovement.create({
+        data: {
+          shopId,
+          productId: item.productId,
+          variantId: item.variantId,
+          movementType: 'SALE',
+          quantity: -item.quantity,
+          referenceType: 'ORDER',
+          referenceId: orderId,
+          note: `${note}${item.variantLabel ? ` [${item.variantLabel}]` : ''}`,
+        },
+      });
+      continue;
+    }
+
     const updated = await tx.product.updateMany({
       where: {
         id: item.productId,
@@ -54,6 +101,30 @@ export async function deductStockForOrder(tx, shopId, orderId, items, note = 'Or
 export async function restoreStockForOrder(tx, shopId, orderId, items, note = 'Order cancelled/returned stock restoration') {
   for (const item of items) {
     if (!item.productId) continue;
+
+    if (item.variantId) {
+      await tx.productVariant.updateMany({
+        where: { id: item.variantId, shopId },
+        data: { stockQuantity: { increment: item.quantity } },
+      });
+      await tx.product.updateMany({
+        where: { id: item.productId, shopId },
+        data: { stockQuantity: { increment: item.quantity } },
+      });
+      await tx.inventoryMovement.create({
+        data: {
+          shopId,
+          productId: item.productId,
+          variantId: item.variantId,
+          movementType: 'SALE_RETURN',
+          quantity: item.quantity,
+          referenceType: 'ORDER',
+          referenceId: orderId,
+          note: `${note}${item.variantLabel ? ` [${item.variantLabel}]` : ''}`,
+        },
+      });
+      continue;
+    }
 
     await tx.product.updateMany({
       where: {

@@ -18,12 +18,39 @@
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <label class="label-text">{{ t('customers.phone') }} *</label>
-          <input v-model="form.phone" type="text" required class="input-field" placeholder="017XXXXXXXX" />
+          <input
+            v-model="form.phone"
+            type="text"
+            required
+            class="input-field"
+            placeholder="017XXXXXXXX"
+            @blur="checkDuplicatePhone"
+          />
         </div>
         <div>
           <label class="label-text">{{ t('customers.alternativePhone') }}</label>
           <input v-model="form.alternativePhone" type="text" class="input-field" />
         </div>
+      </div>
+
+      <!-- Duplicate Phone Warning -->
+      <div
+        v-if="duplicates.length"
+        class="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900"
+      >
+        <p class="font-semibold">Duplicate phone number detected in this shop:</p>
+        <ul class="mt-1 space-y-1">
+          <li v-for="d in duplicates" :key="d.id" class="flex items-center justify-between">
+            <span>{{ d.name }} — <span class="font-mono">{{ d.phone }}</span></span>
+            <RouterLink :to="`/customers/${d.id}`" class="font-semibold text-emerald-700 hover:underline">
+              View Customer
+            </RouterLink>
+          </li>
+        </ul>
+        <label class="mt-2 flex items-center gap-2 font-medium">
+          <input v-model="form.allowDuplicate" type="checkbox" class="rounded border-amber-400" />
+          <span>Allow saving duplicate phone anyway</span>
+        </label>
       </div>
 
       <div>
@@ -68,6 +95,7 @@ const { t } = useI18n();
 const isEdit = computed(() => Boolean(route.params.id));
 const loading = ref(false);
 const saving = ref(false);
+const duplicates = ref([]);
 
 const form = reactive({
   name: '',
@@ -76,7 +104,27 @@ const form = reactive({
   address: '',
   district: '',
   area: '',
+  allowDuplicate: false,
 });
+
+async function checkDuplicatePhone() {
+  const phone = form.phone.trim();
+  if (phone.length < 5) {
+    duplicates.value = [];
+    return;
+  }
+  try {
+    const { data } = await api.get('/customers/check-duplicate', {
+      params: {
+        phone,
+        excludeId: isEdit.value ? route.params.id : undefined,
+      },
+    });
+    duplicates.value = data.data?.duplicates || [];
+  } catch {
+    duplicates.value = [];
+  }
+}
 
 async function loadCustomer() {
   if (!isEdit.value) return;
@@ -110,6 +158,9 @@ async function handleSubmit() {
     }
     router.push('/customers');
   } catch (err) {
+    if (err.response?.status === 409) {
+      await checkDuplicatePhone();
+    }
     ui.notify(getApiErrorMessage(err), 'error');
   } finally {
     saving.value = false;
