@@ -12,6 +12,7 @@ CREATE TABLE `users` (
     `email` VARCHAR(191) NOT NULL,
     `password_hash` VARCHAR(255) NOT NULL,
     `phone` VARCHAR(30) NULL,
+    `is_super_admin` BOOLEAN NOT NULL DEFAULT false,
     `active_shop_id` BIGINT NULL,
     `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     `updated_at` DATETIME(3) NOT NULL,

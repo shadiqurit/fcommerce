@@ -119,6 +119,12 @@ test('MySQL Live: Auth register, login, me, update profile', async () => {
 });
 
 test('MySQL Live: Shops create, list, update, and switch', async () => {
+  // Upgrade Shop A1 to PRO so User A can create additional shops and access reports
+  await prisma.subscription.updateMany({
+    where: { shopId: BigInt(shopA1Id) },
+    data: { planName: 'PRO', status: 'ACTIVE' },
+  });
+
   const create2 = await request(app)
     .post('/api/shops')
     .set('Authorization', `Bearer ${tokenA}`)

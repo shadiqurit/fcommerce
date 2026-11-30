@@ -5,6 +5,35 @@
       <p class="text-sm text-slate-500">{{ t('settings.subtitle') }}</p>
     </div>
 
+    <!-- Current SaaS Plan & Limits -->
+    <div v-if="auth.accountPlan" class="card p-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p class="text-xs font-medium uppercase tracking-wider text-slate-500">SaaS Plan</p>
+          <div class="mt-1 flex items-center gap-2">
+            <span class="rounded-full bg-emerald-100 px-3 py-0.5 text-sm font-bold text-emerald-800">
+              {{ auth.accountPlan.code }}
+            </span>
+            <span class="text-xs text-slate-600">
+              Shops:
+              <strong>{{ auth.accountPlan.ownedShopsCount }} / {{ auth.accountPlan.maxShops ?? 'Unlimited' }}</strong>
+            </span>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-3 text-xs text-slate-600">
+          <span class="rounded-lg bg-slate-100 px-2.5 py-1">
+            Products: <strong>{{ auth.activeShop?.planLimits?.maxProducts ?? 'Unlimited' }}</strong>
+          </span>
+          <span class="rounded-lg bg-slate-100 px-2.5 py-1">
+            Orders/mo: <strong>{{ auth.activeShop?.planLimits?.maxMonthlyOrders ?? 'Unlimited' }}</strong>
+          </span>
+          <span class="rounded-lg bg-slate-100 px-2.5 py-1">
+            Reports: <strong>{{ auth.activeShop?.planLimits?.features?.reports ? 'Included' : 'Upgrade Required' }}</strong>
+          </span>
+        </div>
+      </div>
+    </div>
+
     <!-- Active Shop Settings -->
     <form v-if="auth.activeShop" class="card space-y-4 p-6" @submit.prevent="handleUpdateShop">
       <h2 class="text-base font-semibold text-slate-900">{{ auth.activeShop.shopName }}</h2>
@@ -59,23 +88,32 @@
 
     <!-- Create Additional Shop -->
     <form class="card space-y-4 p-6" @submit.prevent="handleCreateShop">
-      <h2 class="text-base font-semibold text-slate-900">{{ t('settings.newShopTitle') }}</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-base font-semibold text-slate-900">{{ t('settings.newShopTitle') }}</h2>
+        <span v-if="auth.accountPlan && !auth.accountPlan.canCreateShop" class="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">
+          Limit reached ({{ auth.accountPlan.ownedShopsCount }}/{{ auth.accountPlan.maxShops }}) — Upgrade to PRO (10 shops) or ENTERPRISE (Unlimited)
+        </span>
+      </div>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <div>
           <label class="label-text">{{ t('settings.shopName') }} *</label>
-          <input v-model="newShop.shopName" type="text" required class="input-field" />
+          <input v-model="newShop.shopName" type="text" required class="input-field" :disabled="auth.accountPlan && !auth.accountPlan.canCreateShop" />
         </div>
         <div>
           <label class="label-text">{{ t('settings.facebookPageName') }}</label>
-          <input v-model="newShop.facebookPageName" type="text" class="input-field" />
+          <input v-model="newShop.facebookPageName" type="text" class="input-field" :disabled="auth.accountPlan && !auth.accountPlan.canCreateShop" />
         </div>
         <div>
           <label class="label-text">{{ t('settings.phone') }}</label>
-          <input v-model="newShop.phone" type="text" class="input-field" />
+          <input v-model="newShop.phone" type="text" class="input-field" :disabled="auth.accountPlan && !auth.accountPlan.canCreateShop" />
         </div>
       </div>
       <div class="flex justify-end">
-        <button type="submit" class="btn-secondary" :disabled="creating">
+        <button
+          type="submit"
+          class="btn-secondary"
+          :disabled="creating || (auth.accountPlan && !auth.accountPlan.canCreateShop)"
+        >
           {{ creating ? t('common.saving') : t('common.createShop') }}
         </button>
       </div>
@@ -143,7 +181,7 @@ async function handleCreateShop() {
   creating.value = true;
   try {
     const { data } = await api.post('/shops', newShop);
-    await auth.refreshShops();
+    await auth.fetchMe();
     await auth.switchShop(data.data.id);
     Object.assign(newShop, { shopName: '', facebookPageName: '', phone: '' });
     ui.notify('New shop created and activated');

@@ -38,6 +38,7 @@ export async function authenticate(req, _res, next) {
         name: true,
         email: true,
         phone: true,
+        isSuperAdmin: true,
         activeShopId: true,
         createdAt: true,
         updatedAt: true,
@@ -53,4 +54,11 @@ export async function authenticate(req, _res, next) {
   } catch (err) {
     next(err);
   }
+}
+
+export function requireSuperAdmin(req, _res, next) {
+  if (!req.user?.isSuperAdmin) {
+    return next(new AppError('Super Admin access required', 403));
+  }
+  return next();
 }

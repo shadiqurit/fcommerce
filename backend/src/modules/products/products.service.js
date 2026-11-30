@@ -63,7 +63,19 @@ export async function getProduct(shopId, idRaw) {
   return product;
 }
 
-export async function createProduct(shopId, userId, input) {
+export async function createProduct(shopId, userId, input, plan = null) {
+  if (plan?.maxProducts !== null && plan?.maxProducts !== undefined) {
+    const activeCount = await prisma.product.count({
+      where: { shopId, isActive: true },
+    });
+    if (activeCount >= plan.maxProducts) {
+      throw new AppError(
+        `Product limit reached: your ${plan.name} plan allows up to ${plan.maxProducts} active products. Please upgrade your plan.`,
+        403
+      );
+    }
+  }
+
   return prisma.$transaction(async (tx) => {
     const product = await tx.product.create({
       data: {

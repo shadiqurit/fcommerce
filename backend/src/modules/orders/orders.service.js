@@ -148,8 +148,26 @@ export async function getOrder(shopId, idRaw) {
   return order;
 }
 
-export async function createOrder(shop, userId, input) {
+export async function createOrder(shop, userId, input, plan = null) {
   const customerId = parseBigIntId(input.customerId, 'customer ID');
+
+  if (plan?.maxMonthlyOrders !== null && plan?.maxMonthlyOrders !== undefined) {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+    const monthlyCount = await prisma.order.count({
+      where: {
+        shopId: shop.id,
+        orderDate: { gte: monthStart, lte: monthEnd },
+      },
+    });
+    if (monthlyCount >= plan.maxMonthlyOrders) {
+      throw new AppError(
+        `Monthly order limit reached: your ${plan.name} plan allows up to ${plan.maxMonthlyOrders} orders/month. Please upgrade your plan.`,
+        403
+      );
+    }
+  }
 
   return prisma.$transaction(async (tx) => {
     const customer = await tx.customer.findFirst({

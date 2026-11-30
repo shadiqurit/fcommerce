@@ -21,7 +21,7 @@ export async function getOne(req, res, next) {
 
 export async function create(req, res, next) {
   try {
-    const order = await service.createOrder(req.shop, req.user.id, req.body);
+    const order = await service.createOrder(req.shop, req.user.id, req.body, req.plan);
     return sendSuccess(res, order, 'Order created successfully', 201);
   } catch (err) {
     return next(err);

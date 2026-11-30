@@ -6,6 +6,7 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiRateLimiter } from './middleware/rateLimit.js';
 import { AppError, sendSuccess } from './utils/response.js';
 import { COURIER_PROVIDERS } from './modules/couriers/courier.registry.js';
+import { PLAN_CATALOG } from './config/plans.js';
 
 import authRoutes from './modules/auth/auth.routes.js';
 import shopsRoutes from './modules/shops/shops.routes.js';
@@ -17,6 +18,7 @@ import inventoryRoutes from './modules/inventory/inventory.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
 import reportsRoutes from './modules/reports/reports.routes.js';
 import expensesRoutes from './modules/expenses/expenses.routes.js';
+import adminRoutes from './modules/admin/admin.routes.js';
 
 export function createApp() {
   const app = express();
@@ -55,6 +57,10 @@ export function createApp() {
     return sendSuccess(res, COURIER_PROVIDERS, 'Courier providers fetched');
   });
 
+  app.get('/api/plans', (_req, res) => {
+    return sendSuccess(res, Object.values(PLAN_CATALOG), 'SaaS plans fetched');
+  });
+
   app.use('/api/auth', authRoutes);
   app.use('/api/shops', shopsRoutes);
   app.use('/api/products', productsRoutes);
@@ -65,6 +71,7 @@ export function createApp() {
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/reports', reportsRoutes);
   app.use('/api/expenses', expensesRoutes);
+  app.use('/api/admin', adminRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

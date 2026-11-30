@@ -5,6 +5,15 @@
       <p class="text-sm text-slate-500">{{ t('reports.subtitle') }}</p>
     </div>
 
+    <!-- Upgrade Notice for FREE plan -->
+    <div v-if="!reportsAllowed" class="card border-amber-200 bg-amber-50 p-6 text-center">
+      <h2 class="text-base font-bold text-amber-900">Reports require STARTER, PRO, or ENTERPRISE plan</h2>
+      <p class="mt-1 text-sm text-amber-800">
+        Your current plan ({{ auth.activeShop?.planLimits?.code || 'FREE' }}) does not include advanced reports. Contact Super Admin to upgrade your shop plan.
+      </p>
+    </div>
+
+    <template v-else>
     <!-- Date Range & GroupBy Controls -->
     <div class="card p-4">
       <div class="flex flex-wrap items-end gap-3">
@@ -207,12 +216,14 @@
       </table>
       <EmptyState v-else />
     </div>
+    </template>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { api, getApiErrorMessage } from '@/services/api.js';
+import { useAuthStore } from '@/stores/auth.js';
 import { useUiStore } from '@/stores/ui.js';
 import { useI18n } from '@/i18n/index.js';
 import { formatBDT, toInputDate } from '@/composables/useFormat.js';
@@ -220,8 +231,10 @@ import LoadingSpinner from '@/components/LoadingSpinner.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import StatusBadge from '@/components/StatusBadge.vue';
 
+const auth = useAuthStore();
 const ui = useUiStore();
 const { t } = useI18n();
+const reportsAllowed = computed(() => auth.activeShop?.planLimits?.features?.reports !== false);
 
 const tabs = [
   { id: 'sales', labelKey: 'reports.salesTab' },
@@ -265,5 +278,11 @@ function switchTab(id) {
   loadReport();
 }
 
-onMounted(loadReport);
+onMounted(() => {
+  if (reportsAllowed.value) {
+    loadReport();
+  } else {
+    loading.value = false;
+  }
+});
 </script>

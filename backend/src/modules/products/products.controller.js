@@ -30,7 +30,7 @@ export async function getOne(req, res, next) {
 
 export async function create(req, res, next) {
   try {
-    const product = await service.createProduct(req.shop.id, req.user.id, req.body);
+    const product = await service.createProduct(req.shop.id, req.user.id, req.body, req.plan);
     return sendSuccess(res, product, 'Product created', 201);
   } catch (err) {
     return next(err);

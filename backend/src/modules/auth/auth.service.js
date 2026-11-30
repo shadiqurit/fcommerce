@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { prisma } from '../../config/prisma.js';
+import { getHighestPlanFromSubscriptions, getPlanConfig } from '../../config/plans.js';
 import { signToken } from '../../middleware/auth.js';
 import { AppError } from '../../utils/response.js';
 import { recordAuditLog } from '../../utils/audit.js';
@@ -14,6 +15,7 @@ async function buildUserSession(userId) {
       name: true,
       email: true,
       phone: true,
+      isSuperAdmin: true,
       activeShopId: true,
       createdAt: true,
       updatedAt: true,
@@ -26,10 +28,34 @@ async function buildUserSession(userId) {
     orderBy: { createdAt: 'asc' },
   });
 
-  const shops = memberships.map((m) => ({
-    ...m.shop,
-    role: m.role,
-  }));
+  const shopIds = memberships.map((m) => m.shop.id);
+  const subs = shopIds.length
+    ? await prisma.subscription.findMany({
+        where: { shopId: { in: shopIds } },
+        orderBy: { id: 'desc' },
+      })
+    : [];
+
+  const subByShop = new Map();
+  for (const s of subs) {
+    const key = s.shopId.toString();
+    if (!subByShop.has(key)) subByShop.set(key, s);
+  }
+
+  const shops = memberships.map((m) => {
+    const sub = subByShop.get(m.shop.id.toString()) || null;
+    return {
+      ...m.shop,
+      role: m.role,
+      subscription: sub,
+      planLimits: getPlanConfig(sub?.planName || 'FREE'),
+    };
+  });
+
+  const ownedShops = shops.filter((s) => s.userId === userId);
+  const effectivePlan = getHighestPlanFromSubscriptions(ownedShops.map((s) => s.subscription));
+  const canCreateShop =
+    effectivePlan.maxShops === null || ownedShops.length < effectivePlan.maxShops;
 
   let activeShop = shops.find((s) => user.activeShopId && s.id === user.activeShopId) || shops[0] || null;
 
@@ -37,6 +63,11 @@ async function buildUserSession(userId) {
     user,
     shops,
     activeShop,
+    accountPlan: {
+      ...effectivePlan,
+      ownedShopsCount: ownedShops.length,
+      canCreateShop,
+    },
   };
 }
 
@@ -80,7 +111,7 @@ export async function registerUser(input) {
       await tx.subscription.create({
         data: {
           shopId: shop.id,
-          planName: 'FREE_MVP',
+          planName: 'FREE',
           startsAt: new Date(),
           status: 'ACTIVE',
         },

@@ -7,6 +7,7 @@ export const useAuthStore = defineStore('auth', () => {
   const user = ref(null);
   const shops = ref([]);
   const activeShop = ref(null);
+  const accountPlan = ref(null);
   const initialized = ref(false);
 
   const isAuthenticated = computed(() => Boolean(token.value));
@@ -19,6 +20,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = data.user || null;
     shops.value = data.shops || [];
     activeShop.value = data.activeShop || shops.value[0] || null;
+    accountPlan.value = data.accountPlan || null;
     if (activeShop.value?.id) {
       localStorage.setItem('picof_active_shop_id', String(activeShop.value.id));
     } else {
@@ -78,6 +80,7 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null;
     shops.value = [];
     activeShop.value = null;
+    accountPlan.value = null;
     initialized.value = true;
     localStorage.removeItem('picof_token');
     localStorage.removeItem('picof_active_shop_id');
@@ -98,6 +101,7 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     shops,
     activeShop,
+    accountPlan,
     initialized,
     isAuthenticated,
     fetchMe,

@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { authenticate } from '../../middleware/auth.js';
-import { requireActiveShop } from '../../middleware/tenant.js';
+import { requireActiveShop, requirePlanFeature } from '../../middleware/tenant.js';
 import * as controller from './reports.controller.js';
 
 const router = Router();
 
-router.use(authenticate, requireActiveShop);
+router.use(authenticate, requireActiveShop, requirePlanFeature('reports'));
 
 router.get('/sales', controller.sales);
 router.get('/orders', controller.orders);

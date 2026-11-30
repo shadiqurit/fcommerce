@@ -1,4 +1,5 @@
 import { prisma } from '../../config/prisma.js';
+import { getHighestPlanFromSubscriptions, getPlanConfig } from '../../config/plans.js';
 import { AppError, parseBigIntId } from '../../utils/response.js';
 import { recordAuditLog } from '../../utils/audit.js';
 
@@ -9,13 +10,70 @@ export async function listUserShops(userId) {
     orderBy: { createdAt: 'asc' },
   });
 
-  return memberships.map((m) => ({
-    ...m.shop,
-    role: m.role,
-  }));
+  const shopIds = memberships.map((m) => m.shop.id);
+  const subs = shopIds.length
+    ? await prisma.subscription.findMany({
+        where: { shopId: { in: shopIds } },
+        orderBy: { id: 'desc' },
+      })
+    : [];
+  const subByShop = new Map();
+  for (const s of subs) {
+    const key = s.shopId.toString();
+    if (!subByShop.has(key)) subByShop.set(key, s);
+  }
+
+  return memberships.map((m) => {
+    const sub = subByShop.get(m.shop.id.toString()) || null;
+    return {
+      ...m.shop,
+      role: m.role,
+      subscription: sub,
+      planLimits: getPlanConfig(sub?.planName || 'FREE'),
+    };
+  });
 }
 
 export async function createShop(userId, input) {
+  // Enforce plan-based shop limit: FREE (1), STARTER (1), PRO (10), ENTERPRISE (Unlimited)
+  const ownedShops = await prisma.shop.findMany({
+    where: { userId },
+    select: { id: true },
+  });
+
+  let assignedPlanCode = 'FREE';
+  let inheritedExpiry = null;
+
+  if (ownedShops.length > 0) {
+    const existingSubs = await prisma.subscription.findMany({
+      where: { shopId: { in: ownedShops.map((s) => s.id) } },
+      orderBy: { id: 'desc' },
+    });
+    const latestPerShop = [];
+    const seen = new Set();
+    for (const s of existingSubs) {
+      const k = s.shopId.toString();
+      if (!seen.has(k)) {
+        seen.add(k);
+        latestPerShop.push(s);
+      }
+    }
+
+    const effectivePlan = getHighestPlanFromSubscriptions(latestPerShop);
+    if (effectivePlan.maxShops !== null && ownedShops.length >= effectivePlan.maxShops) {
+      throw new AppError(
+        `Shop limit reached: your ${effectivePlan.name} plan allows up to ${effectivePlan.maxShops} shop(s). Upgrade to PRO (10 shops) or ENTERPRISE (unlimited) to add more shops.`,
+        403
+      );
+    }
+
+    assignedPlanCode = effectivePlan.code;
+    const matchingSub = latestPerShop.find(
+      (s) => getPlanConfig(s.planName).code === effectivePlan.code
+    );
+    inheritedExpiry = matchingSub?.expiresAt || null;
+  }
+
   return prisma.$transaction(async (tx) => {
     const shop = await tx.shop.create({
       data: {
@@ -39,11 +97,12 @@ export async function createShop(userId, input) {
       },
     });
 
-    await tx.subscription.create({
+    const subscription = await tx.subscription.create({
       data: {
         shopId: shop.id,
-        planName: 'FREE_MVP',
+        planName: assignedPlanCode,
         startsAt: new Date(),
+        expiresAt: inheritedExpiry,
         status: 'ACTIVE',
       },
     });
@@ -62,7 +121,12 @@ export async function createShop(userId, input) {
       entityId: shop.id,
     });
 
-    return { ...shop, role: 'OWNER' };
+    return {
+      ...shop,
+      role: 'OWNER',
+      subscription,
+      planLimits: getPlanConfig(assignedPlanCode),
+    };
   });
 }
 

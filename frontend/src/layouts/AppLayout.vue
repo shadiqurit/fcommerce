@@ -59,6 +59,17 @@
           <component :is="item.icon" class="h-4 w-4 shrink-0" />
           <span>{{ t(item.labelKey) }}</span>
         </RouterLink>
+
+        <RouterLink
+          v-if="auth.user?.isSuperAdmin"
+          to="/admin"
+          class="mt-3 flex items-center gap-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm font-semibold text-amber-800 transition-colors hover:bg-amber-100"
+          :class="isActive('/admin') ? 'ring-1 ring-amber-400' : ''"
+          @click="mobileMenuOpen = false"
+        >
+          <ShieldCheck class="h-4 w-4 shrink-0" />
+          <span>{{ t('nav.superAdmin') }}</span>
+        </RouterLink>
       </nav>
 
       <!-- User Footer -->
@@ -135,6 +146,12 @@
 
       <!-- Page Content -->
       <main class="p-4 lg:p-6">
+        <div
+          v-if="isSubscriptionBlocked && route.path !== '/admin'"
+          class="no-print mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+        >
+          {{ t('admin.expiredBanner') }}
+        </div>
         <RouterView :key="shopViewKey" />
       </main>
     </div>
@@ -154,6 +171,7 @@ import {
   Receipt,
   BarChart3,
   Settings,
+  ShieldCheck,
   User,
   LogOut,
   Menu,
@@ -173,6 +191,13 @@ const { t, locale, setLocale } = useI18n();
 
 const mobileMenuOpen = ref(false);
 const shopViewKey = computed(() => `${auth.activeShop?.id || 'none'}`);
+const isSubscriptionBlocked = computed(() => {
+  const sub = auth.activeShop?.subscription;
+  if (!sub) return false;
+  if (['EXPIRED', 'CANCELLED'].includes(sub.status)) return true;
+  if (sub.expiresAt && new Date(sub.expiresAt).getTime() < Date.now()) return true;
+  return false;
+});
 
 const navItems = [
   { to: '/', labelKey: 'nav.dashboard', icon: LayoutDashboard },

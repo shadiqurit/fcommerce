@@ -37,6 +37,12 @@ const routes = [
       { path: 'expenses', name: 'expenses', component: () => import('@/pages/ExpensesPage.vue') },
       { path: 'reports', name: 'reports', component: () => import('@/pages/ReportsPage.vue') },
       { path: 'settings', name: 'settings', component: () => import('@/pages/ShopSettingsPage.vue') },
+      {
+        path: 'admin',
+        name: 'admin',
+        component: () => import('@/pages/AdminDashboardPage.vue'),
+        meta: { requiresSuperAdmin: true },
+      },
       { path: 'profile', name: 'profile', component: () => import('@/pages/ProfilePage.vue') },
     ],
   },
@@ -59,6 +65,10 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.guest && auth.isAuthenticated) {
+    return { name: 'dashboard' };
+  }
+
+  if (to.meta.requiresSuperAdmin && !auth.user?.isSuperAdmin) {
     return { name: 'dashboard' };
   }
 
