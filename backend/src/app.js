@@ -31,12 +31,12 @@ export function createApp() {
     cors({
       origin(origin, callback) {
         if (!origin) return callback(null, true);
-        if (env.corsOrigins.includes(origin) || env.nodeEnv !== 'production') {
+        if (env.corsOrigins.includes(origin)) {
           return callback(null, true);
         }
         return callback(new AppError('Origin not allowed by CORS', 403));
       },
-      credentials: true,
+      credentials: false,
     })
   );
 

@@ -86,6 +86,11 @@ export async function addOrderPayment(shopId, userId, orderIdRaw, input) {
   const orderId = parseBigIntId(orderIdRaw, 'order ID');
 
   return prisma.$transaction(async (tx) => {
+    // Acquire exclusive row lock in MySQL to serialize concurrent payments, edits, and cancellations
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND shop_id = ${shopId} FOR UPDATE`;
+    }
+
     const order = await tx.order.findFirst({
       where: { id: orderId, shopId },
       include: { payments: true },
@@ -115,6 +120,30 @@ export async function addOrderPayment(shopId, userId, orderIdRaw, input) {
       );
     }
 
+    const updatedPaidPaisa = existingPaidPaisa + newPaymentPaisa;
+    const updatedDuePaisa = totalPaisa - updatedPaidPaisa;
+    const updatedPaymentStatus = computePaymentStatus(totalPaisa, updatedPaidPaisa);
+
+    // Atomically claim the order balance update before recording the payment row
+    const claimed = await tx.order.updateMany({
+      where: {
+        id: orderId,
+        shopId,
+        orderStatus: { notIn: ['CANCELLED', 'RETURNED'] },
+        advanceAmount: fromPaisa(toPaisa(order.advanceAmount)),
+        dueAmount: fromPaisa(toPaisa(order.dueAmount)),
+      },
+      data: {
+        advanceAmount: fromPaisa(updatedPaidPaisa),
+        dueAmount: fromPaisa(updatedDuePaisa),
+        paymentStatus: updatedPaymentStatus,
+      },
+    });
+
+    if (claimed.count === 0) {
+      throw new AppError('Order balance was modified concurrently. Please refresh and try again.', 409);
+    }
+
     const payment = await tx.payment.create({
       data: {
         shopId,
@@ -127,17 +156,8 @@ export async function addOrderPayment(shopId, userId, orderIdRaw, input) {
       },
     });
 
-    const updatedPaidPaisa = existingPaidPaisa + newPaymentPaisa;
-    const updatedDuePaisa = totalPaisa - updatedPaidPaisa;
-    const updatedPaymentStatus = computePaymentStatus(totalPaisa, updatedPaidPaisa);
-
-    const updatedOrder = await tx.order.update({
-      where: { id: orderId },
-      data: {
-        advanceAmount: fromPaisa(updatedPaidPaisa),
-        dueAmount: fromPaisa(updatedDuePaisa),
-        paymentStatus: updatedPaymentStatus,
-      },
+    const updatedOrder = await tx.order.findFirst({
+      where: { id: orderId, shopId },
     });
 
     try {

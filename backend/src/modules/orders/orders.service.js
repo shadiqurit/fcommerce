@@ -415,6 +415,11 @@ export async function updateOrder(shop, userId, idRaw, input) {
   const id = parseBigIntId(idRaw, 'order ID');
 
   return prisma.$transaction(async (tx) => {
+    // Acquire exclusive row lock on the order in MySQL to serialize concurrent edits/status/payments
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} AND shop_id = ${shop.id} FOR UPDATE`;
+    }
+
     const existing = await tx.order.findFirst({
       where: { id, shopId: shop.id },
       include: { items: true, payments: true },
@@ -566,6 +571,11 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
   const id = parseBigIntId(idRaw, 'order ID');
 
   return prisma.$transaction(async (tx) => {
+    // Acquire exclusive row lock in MySQL to serialize concurrent status/edit/payment operations
+    if (typeof tx.$queryRaw === 'function') {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${id} AND shop_id = ${shop.id} FOR UPDATE`;
+    }
+
     const existing = await tx.order.findFirst({
       where: { id, shopId: shop.id },
       include: { items: true },
@@ -576,32 +586,22 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
     }
 
     const nextStatus = input.orderStatus;
-    let nextStockDeducted = existing.stockDeducted;
+    const shouldDeduct = DEDUCTION_TRIGGER_STATUSES.includes(nextStatus) && !existing.stockDeducted;
+    const shouldRestore = RESTORATION_TRIGGER_STATUSES.includes(nextStatus) && existing.stockDeducted;
+    const nextStockDeducted = shouldDeduct
+      ? true
+      : shouldRestore
+        ? false
+        : existing.stockDeducted;
 
-    if (DEDUCTION_TRIGGER_STATUSES.includes(nextStatus) && !existing.stockDeducted) {
-      await deductStockForOrder(
-        tx,
-        shop.id,
-        existing.id,
-        existing.items,
-        `Stock deducted on status change to ${nextStatus} (${existing.orderNumber})`
-      );
-      nextStockDeducted = true;
-    }
-
-    if (RESTORATION_TRIGGER_STATUSES.includes(nextStatus) && existing.stockDeducted) {
-      await restoreStockForOrder(
-        tx,
-        shop.id,
-        existing.id,
-        existing.items,
-        `Stock restored on status change to ${nextStatus} (${existing.orderNumber})`
-      );
-      nextStockDeducted = false;
-    }
-
-    const updated = await tx.order.update({
-      where: { id: existing.id },
+    // Atomically claim the status & stockDeducted state transition before mutating inventory
+    const claimed = await tx.order.updateMany({
+      where: {
+        id: existing.id,
+        shopId: shop.id,
+        orderStatus: existing.orderStatus,
+        stockDeducted: existing.stockDeducted,
+      },
       data: {
         orderStatus: nextStatus,
         stockDeducted: nextStockDeducted,
@@ -613,6 +613,34 @@ export async function updateOrderStatus(shop, userId, idRaw, input) {
         }),
         ...(input.deliveryNotes !== undefined && { deliveryNotes: input.deliveryNotes || null }),
       },
+    });
+
+    if (claimed.count === 0) {
+      throw new AppError('Order status was modified concurrently. Please refresh and try again.', 409);
+    }
+
+    if (shouldDeduct) {
+      await deductStockForOrder(
+        tx,
+        shop.id,
+        existing.id,
+        existing.items,
+        `Stock deducted on status change to ${nextStatus} (${existing.orderNumber})`
+      );
+    }
+
+    if (shouldRestore) {
+      await restoreStockForOrder(
+        tx,
+        shop.id,
+        existing.id,
+        existing.items,
+        `Stock restored on status change to ${nextStatus} (${existing.orderNumber})`
+      );
+    }
+
+    const updated = await tx.order.findFirst({
+      where: { id: existing.id, shopId: shop.id },
       include: {
         customer: true,
         items: true,

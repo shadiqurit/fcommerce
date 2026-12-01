@@ -48,7 +48,7 @@ function matchesWhere(row, where, store) {
     }
 
     const val = row[key];
-    if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
+    if (cond && typeof cond === 'object' && !(cond instanceof Date) && !(cond instanceof DecimalValue)) {
       if ('in' in cond && !cond.in.includes(val)) return false;
       if ('notIn' in cond && cond.notIn.includes(val)) return false;
       if ('gte' in cond) {
@@ -64,8 +64,12 @@ function matchesWhere(row, where, store) {
       if ('contains' in cond) {
         if (!String(val || '').toLowerCase().includes(String(cond.contains).toLowerCase())) return false;
       }
-    } else if (val !== cond) {
-      return false;
+    } else {
+      const normVal = val instanceof DecimalValue ? val.toString() : val;
+      const normCond = cond instanceof DecimalValue ? cond.toString() : cond;
+      if (normVal !== normCond) {
+        return false;
+      }
     }
   }
   return true;
@@ -233,6 +237,8 @@ export function createInMemoryPrisma() {
               row[k] = Number(row[k]) + Number(v.increment);
             } else if (v && typeof v === 'object' && 'decrement' in v) {
               row[k] = Number(row[k]) - Number(v.decrement);
+            } else if (decimalFields.includes(k) && v !== null && v !== undefined) {
+              row[k] = new DecimalValue(v);
             } else {
               row[k] = v;
             }

@@ -36,9 +36,12 @@ export function errorHandler(err, _req, res, _next) {
     console.error('[Unhandled Error]', err);
   }
 
+  const exposeErrorDetails =
+    process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test';
+
   return sendError(
     res,
-    process.env.NODE_ENV === 'production' ? 'Internal server error' : err.message || 'Internal server error',
+    exposeErrorDetails ? err.message || 'Internal server error' : 'Internal server error',
     500
   );
 }
