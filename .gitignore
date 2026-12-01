@@ -22,3 +22,13 @@ Thumbs.db
 # IDE
 .vscode/
 .idea/
+
+# Audit reports & logs
+REPORT.md
+*Report*.md
+*REPORT*.md
+*log*.md
+*Log*.md
+AI_FIX_PLAN.md
+SecurityCheckReport.log
+audit-results/
